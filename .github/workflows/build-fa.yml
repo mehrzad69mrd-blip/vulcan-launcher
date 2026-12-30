@@ -41,12 +41,16 @@ jobs:
           MANIFEST=app/src/main/AndroidManifest.xml
           sed -i -E 's/(applicationId *= *)"dev\.vulcanlauncher"/\1"dev.vulcanlauncher.fa"/' $GRADLE
           grep -q '"dev.vulcanlauncher.fa"' $GRADLE || { echo "applicationId not found"; exit 1; }
-          sed -i 's/android:authorities="dev\.vulcanlauncher/android:authorities="dev.vulcanlauncher.fa/g' $MANIFEST
           if [ -d app/src/main/res/xml ]; then
             find app/src/main/res/xml -name '*.xml' -exec sed -i 's/android:targetPackage="dev\.vulcanlauncher"/android:targetPackage="dev.vulcanlauncher.fa"/g' {} +
           fi
           find app/src/main/res -name strings.xml -exec sed -i -E 's#(name="app_name"[^>]*>)[^<]*#\1Vulcan FA#' {} +
           grep -q 'android:supportsRtl' $MANIFEST || sed -i 's/<application/<application android:supportsRtl="true"/' $MANIFEST
+
+      # Sign with the key kept in the repository, wherever the runner looks by default
+      - name: Fix signing key
+        run: |
+          printf '\nandroid { signingConfigs.getByName("debug") { storeFile = rootProject.file("ci/debug.keystore") } }\n' >> app/build.gradle.kts
 
       - name: Build
         run: bash ./gradlew testDebugUnitTest assembleDebug
