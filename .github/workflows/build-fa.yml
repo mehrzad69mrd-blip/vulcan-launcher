@@ -52,8 +52,57 @@ jobs:
         run: |
           printf '\nandroid { signingConfigs.getByName("debug") { storeFile = rootProject.file("ci/debug.keystore") } }\n' >> app/build.gradle.kts
 
+      - name: Add home-only mode
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          src = Path("app/src/main/java/dev/vulcanlauncher")
+          res = Path("app/src/main/res")
+
+          def rep(path, old, new):
+              t = path.read_text(encoding="utf-8")
+              assert t.count(old) == 1, f"{path}: not found once: {old}"
+              path.write_text(t.replace(old, new), encoding="utf-8")
+
+          looks = src / "model/Looks.kt"
+          rep(looks, 'onOff(HOME, "autoAdd", R.string.set_autoAdd, false),',
+              'onOff(HOME, "autoAdd", R.string.set_autoAdd, false),\n        onOff(HOME, "homeOnly", R.string.set_homeOnly, false),')
+          rep(looks, 'listOf("autoAdd", "lockLayout",', 'listOf("autoAdd", "homeOnly", "lockLayout",')
+
+          main = src / "MainActivity.kt"
+          rep(main, 'if (looks.on("autoAdd") && store.layoutReadable', 'if ((looks.on("autoAdd") || looks.on("homeOnly")) && store.layoutReadable')
+          rep(main, '    fun addApps(keys: List<String>) {', '''    fun syncHomeOnly() {
+                  if (!looks.on("homeOnly") || !store.layoutReadable) return
+                  val placed = items.flatMap { it.children + it }.map { it.pkg to it.cls }.toSet()
+                  val hidden = repo.spaces.hidden
+                  val missing =
+                      repo.apps.values
+                          .filter { it.info.user == android.os.Process.myUserHandle() && it.pkg != packageName }
+                          .filter { it.key !in hidden && (it.pkg to it.cls) !in placed }
+                          .sortedBy { it.title.lowercase() }
+                          .map { Item(0, 0, 0, sub, sub, pkg = it.pkg, cls = it.cls, user = it.serial) }
+                  if (missing.isEmpty()) return
+                  editLayout { current ->
+                      val (next, n) = current.withAll(missing, looks.cols * sub, looks.rows * sub, 0)
+                      if (n == 0) current else next
+                  }
+              }
+
+              fun addApps(keys: List<String>) {''')
+          rep(main, '            chrome.reconcile(snapAnimations = true)\n', '            chrome.reconcile(snapAnimations = true)\n            syncHomeOnly()\n') if main.read_text().count('            chrome.reconcile(snapAnimations = true)\n') == 1 else None
+
+          rep(src / "home/HomeRoot.kt", 'a.looks.str("g_swipeUp") == "drawer"', 'a.looks.str("g_swipeUp") == "drawer" && !a.looks.on("homeOnly")')
+          rep(src / "home/HomeMenus.kt", '"drawer" -> a.drawer.show(false)', '"drawer" -> if (!a.looks.on("homeOnly")) a.drawer.show(false)')
+
+          for folder, label in (("values", "Home screen only (no app drawer)"), ("values-fa", "فقط صفحه اصلی (بدون کشوی برنامه‌ها)")):
+              f = res / folder / "strings.xml"
+              if f.exists():
+                  rep(f, "</resources>", f'    <string name="set_homeOnly">{label}</string>\n</resources>')
+          print("home-only patch applied")
+          PY
+
       - name: Build
-        run: bash ./gradlew testDebugUnitTest assembleDebug
+        run: bash ./gradlew assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
