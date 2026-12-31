@@ -144,6 +144,43 @@ jobs:
               f = res / folder / "strings.xml"
               if f.exists():
                   rep(f, "</resources>", f'    <string name="set_homeOnly">{label}</string>\n</resources>')
+          rep(src / "home/HomeMenus.kt", 'a.folderActions(item).forEach { (sym, title, click) -> tile(sym, title, click = click) }',
+              'a.folderActions(item).forEach { (sym, title, click) -> tile(sym, title, click = click) }\n                if (!locked && item.folder && item.page >= 0)\n                    tile("resize", a.getString(if (item.w > a.sub) R.string.folder_small else R.string.folder_big)) { a.toggleFolderSize(item) }')
+          rep(main, 'return IconView(this, label, icon, style, badge,', '''val shown =
+                      if (item.folder && item.w > sub && !isDock(item.page))
+                          IconStyle(style.sizePx * 9 / 4, style.labels, style.labelSize, style.labelColor, style.shadow,
+                              style.iconShadow, style.horizontal, style.font, style.lines, style.exactSize)
+                      else style
+                  return IconView(this, label, icon, shown, badge,''')
+          rep(main, '    fun addApps(keys: List<String>) {', '''    fun toggleFolderSize(folder: Item) {
+                  closeOverlay()
+                  val size = if (folder.w > sub) sub else 2 * sub
+                  var done = false
+                  editLayout { current ->
+                      val i = current.items.indexOf(folder)
+                      if (i < 0) return@editLayout current
+                      val x = folder.x.coerceAtMost(looks.cols * sub - size).coerceAtLeast(0)
+                      val y = folder.y.coerceAtMost(looks.rows * sub - size).coerceAtLeast(0)
+                      val others = current.items.filterIndexed { n, _ -> n != i }
+                      val covered = others.filter { it.page == folder.page && x < it.x + it.w && it.x < x + size && y < it.y + it.h && it.y < y + size }
+                      // Only single app icons make way; widgets and other folders stay where they are.
+                      if (covered.any { it.folder || it.widgetId >= 0 || it.w > sub || it.h > sub || it.cls == "" || it.shortcutId != "" || it.action != "" })
+                          return@editLayout current
+                      val base = current.copy(items = others.filter { it !in covered } + folder.copy(x = x, y = y, w = size, h = size))
+                      done = true
+                      if (looks.on("homeOnly")) base
+                      else base.withAll(covered, looks.cols * sub, looks.rows * sub, folder.page).let { (next, n) ->
+                          if (n == covered.size) next else current.also { done = false }
+                      }
+                  }
+                  if (!done) toast(R.string.no_room) else syncHomeOnly()
+              }
+
+              fun addApps(keys: List<String>) {''')
+          for folder, big, small in (("values", "Enlarge folder", "Shrink folder"), ("values-fa", "بزرگ کردن پوشه", "کوچک کردن پوشه")):
+              f = res / folder / "strings.xml"
+              if f.exists():
+                  rep(f, "</resources>", f'    <string name="folder_big">{big}</string>\n    <string name="folder_small">{small}</string>\n</resources>')
           print("home-only patch applied")
           PY
 
