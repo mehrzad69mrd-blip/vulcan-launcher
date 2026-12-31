@@ -50,7 +50,7 @@ jobs:
       # Sign with the key kept in the repository, wherever the runner looks by default
       - name: Fix signing key
         run: |
-          printf '\nandroid { signingConfigs.getByName("debug") { storeFile = rootProject.file("ci/debug.keystore") } }\n' >> app/build.gradle.kts
+          printf '\nandroid { signingConfigs.getByName("debug") { storeFile = rootProject.file("ci/debug.keystore") }; buildTypes.getByName("release") { signingConfig = signingConfigs.getByName("debug") } }\n' >> app/build.gradle.kts
 
       - name: Add home-only mode
         run: |
@@ -71,20 +71,66 @@ jobs:
 
           main = src / "MainActivity.kt"
           rep(main, 'if (looks.on("autoAdd") && store.layoutReadable', 'if ((looks.on("autoAdd") || looks.on("homeOnly")) && store.layoutReadable')
-          rep(main, '    fun addApps(keys: List<String>) {', '''    fun syncHomeOnly() {
-                  if (!looks.on("homeOnly") || !store.layoutReadable) return
-                  val placed = items.flatMap { it.children + it }.map { it.pkg to it.cls }.toSet()
+          rep(main, '    fun addApps(keys: List<String>) {', '''    // Home screen only: page 1 is the last page (the home one), pages 2, 3... go to its left.
+              fun syncHomeOnly() {
+                  val prefs = getSharedPreferences("homeOnly", 0)
+                  if (!looks.on("homeOnly")) {
+                      prefs.edit().remove("arranged").apply()
+                      return
+                  }
+                  if (!store.layoutReadable || repo.apps.isEmpty()) return
+                  val arranged = prefs.getBoolean("arranged", false)
+                  val me = android.os.Process.myUserHandle()
                   val hidden = repo.spaces.hidden
-                  val missing =
-                      repo.apps.values
-                          .filter { it.info.user == android.os.Process.myUserHandle() && it.pkg != packageName }
-                          .filter { it.key !in hidden && (it.pkg to it.cls) !in placed }
-                          .sortedBy { it.title.lowercase() }
-                          .map { Item(0, 0, 0, sub, sub, pkg = it.pkg, cls = it.cls, user = it.serial) }
-                  if (missing.isEmpty()) return
-                  editLayout { current ->
-                      val (next, n) = current.withAll(missing, looks.cols * sub, looks.rows * sub, 0)
-                      if (n == 0) current else next
+                  val apps = repo.apps.values.filter { it.info.user == me && it.pkg != packageName && it.key !in hidden }
+                  val keys = apps.map { Triple(it.pkg, it.cls, it.serial) }.toSet()
+                  val next = editLayout { current ->
+                      fun plain(i: Item) =
+                          !i.folder && i.children.isEmpty() && i.widgetId < 0 && i.shortcutId == "" && i.action == "" &&
+                              Triple(i.pkg, i.cls, i.user) in keys
+                      val dock = current.items.filter { isDock(it.page) }
+                      val home = current.items.filter { !isDock(it.page) && (arranged || !plain(it)) }
+                      val def = current.defaultPage.coerceIn(0, current.pages - 1)
+                      val others = home.map { it.page }.filter { it != def }.distinct().sorted()
+                      // Numbered from the home page (0) outwards.
+                      val placed =
+                          home.map {
+                              val n = if (arranged) current.pages - 1 - it.page else if (it.page == def) 0 else others.indexOf(it.page) + 1
+                              it.copy(page = n.coerceAtLeast(0))
+                          }.toMutableList()
+                      val have = (dock + placed).flatMap { it.children + it }.map { Triple(it.pkg, it.cls, it.user) }.toSet()
+                      val missing = apps.filter { Triple(it.pkg, it.cls, it.serial) !in have }.sortedBy { it.title.lowercase() }
+                      if (arranged && missing.isEmpty()) return@editLayout current
+                      val cols = looks.cols * sub
+                      val rows = looks.rows * sub
+                      // The home page keeps its top free for widgets: apps use its bottom three rows.
+                      val top = (looks.rows - 3).coerceAtLeast(0) * sub
+                      for (app in missing) {
+                          var done = false
+                          var page = 0
+                          while (!done && page < 9) {
+                              var y = if (page == 0) top else 0
+                              while (!done && y + sub <= rows) {
+                                  var x = 0
+                                  while (!done && x + sub <= cols) {
+                                      if (placed.none { it.page == page && x < it.x + it.w && it.x < x + sub && y < it.y + it.h && it.y < y + sub }) {
+                                          placed.add(Item(page, x, y, sub, sub, pkg = app.pkg, cls = app.cls, user = app.serial))
+                                          done = true
+                                      }
+                                      x += sub
+                                  }
+                                  y += sub
+                              }
+                              page++
+                          }
+                      }
+                      val used = (placed.maxOfOrNull { it.page } ?: 0) + 1
+                      val n = (if (arranged) maxOf(used, current.pages) else used).coerceAtMost(9)
+                      current.copy(items = dock + placed.map { it.copy(page = n - 1 - it.page) }, pages = n, defaultPage = n - 1)
+                  }
+                  if (!arranged) {
+                      prefs.edit().putBoolean("arranged", true).apply()
+                      workspace.snapTo(next.defaultPage, false)
                   }
               }
 
@@ -102,9 +148,9 @@ jobs:
           PY
 
       - name: Build
-        run: bash ./gradlew assembleDebug
+        run: bash ./gradlew assembleRelease
 
       - uses: actions/upload-artifact@v4
         with:
           name: vulcan-fa
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/release/*.apk
